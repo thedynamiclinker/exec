@@ -89,10 +89,8 @@ cinnamon_switch () (
     exec 9>"${XDG_RUNTIME_DIR:?}/im.lock" || return
     flock 9 || return
 
-    sources=$(cinnamon_call GetInputSources) || return
-    if [[ $sources =~ "('$type', '$id', "([0-9]+), ]]; then
-        cinnamon_call ActivateInputSourceIndex "${BASH_REMATCH[1]}" >/dev/null
-        return
+    if [[ $engine == hangul ]]; then
+        configure_hangul || return
     fi
 
     if [[ $type == ibus ]] && ! ibus_has_engine "$engine"; then
@@ -103,6 +101,12 @@ cinnamon_switch () (
             sleep 0.1
         done
         ((attempt < 40)) || die "IBus engine unavailable: $engine"
+    fi
+
+    sources=$(cinnamon_call GetInputSources) || return
+    if [[ $sources =~ "('$type', '$id', "([0-9]+), ]]; then
+        cinnamon_call ActivateInputSourceIndex "${BASH_REMATCH[1]}" >/dev/null
+        return
     fi
 
     configured=$(gsettings get "$schema" sources) || return
@@ -132,12 +136,40 @@ switch_to () {
     if in_cinnamon; then
         cinnamon_switch "$engine"
     else
+        if [[ $engine == hangul ]]; then
+            configure_hangul || return
+        fi
         ibus_start && ibus engine "$engine"
     fi
 }
 
 
 ### IBUS CONTROL FUNCTIONS ###
+
+configure_hangul () {
+    local key=/org/freedesktop/ibus/engine/hangul/disable-latin-mode value attempt
+
+    value=$(dconf read "$key") || return
+    [[ $value == true ]] && return 0
+    dconf write "$key" true || return
+
+    # ibus-hangul reads this setting at startup. Reload any running engine.
+    __ibus_is_running || return 0
+    if ibus exit; then
+        for ((attempt = 0; attempt < 40; attempt++)); do
+            __ibus_is_running || return 0
+            sleep 0.1
+        done
+    fi
+
+    # Keep the change retryable if the daemon did not stop.
+    if [[ -n $value ]]; then
+        dconf write "$key" "$value"
+    else
+        dconf reset "$key"
+    fi
+    die "Could not reload IBus for Hangul"
+}
 
 ibus_launch () {
     local -a options=(--daemonize)
