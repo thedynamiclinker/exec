@@ -1,19 +1,11 @@
-#!/usr/bin/env bash
+#!/bin/sh
 
-all="$(cat)"
-
-one="$(printf "$all" | head -1)"
-
-hdr="$(printf "$one" | awk '
-NR == 1
-{
+awk '
+!NF { next }
+!header {
     for (i = 1; i <= NF; i++)
         printf "%d%s", i, (i < NF ? "\t" : "\n")
+    header = 1
 }
-')"
-
-{
-    echo "$hdr"
-    echo "$all"
-} | column -t | sed -E '/^[ ]*$/d'
-
+{ print }
+' | column -t
