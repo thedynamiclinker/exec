@@ -418,8 +418,7 @@ alias pds='prefix-date -i -s'
 alias pdt='prefix-datetime -i'
 alias ffc='ffmpeg-crop'
 alias cl='clean'
-alias ca='clean' # legacy alias, now that `clean` is the default
-alias caa='clean -a'
+alias cla='clean -a'
 
 # config files
 alias src="source ${HOME}/.bashrc"
