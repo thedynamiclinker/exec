@@ -424,7 +424,6 @@ alias cla='clean -a'
 alias src="source ${HOME}/.bashrc"
 alias brc="$EDITOR ${HOME}/.bashrc && source ${HOME}/.bashrc"
 alias brce="c exec && $EDITOR ${EXEC}/etc/bashrc && source ${HOME}/.bashrc"
-alias brcb="c exec && $EDITOR ${EXEC}/etc/bashrc && source ${HOME}/.bashrc"
 alias vsrcrc="$EDITOR ~/.config/Code/User/keybindings.json"
 alias vrc="$EDITOR ~/.vimrc"
 alias grc="$EDITOR ~/.config/ghostty/config"
@@ -767,4 +766,5 @@ cdd() {
 if [[ -e ~/.bshrc ]]
 then
     source ~/.bshrc
+    alias bshrc="$EDITOR $HOME/.bshrc && source ${HOME}/.bshrc"
 fi
