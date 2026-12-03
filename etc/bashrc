@@ -767,4 +767,6 @@ if [[ -e ~/.bshrc ]]
 then
     source ~/.bshrc
     alias bshrc="$EDITOR $HOME/.bshrc && source ${HOME}/.bshrc"
+    alias rc="$EDITOR $HOME/.bshrc && source ${HOME}/.bshrc"
+
 fi
