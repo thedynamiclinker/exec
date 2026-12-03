@@ -424,6 +424,7 @@ alias cla='clean -a'
 alias src="source ${HOME}/.bashrc"
 alias brc="$EDITOR ${HOME}/.bashrc && source ${HOME}/.bashrc"
 alias brce="c exec && $EDITOR ${EXEC}/etc/bashrc && source ${HOME}/.bashrc"
+alias brcb="c exec && $EDITOR ${EXEC}/etc/bashrc && source ${HOME}/.bashrc"
 alias vsrcrc="$EDITOR ~/.config/Code/User/keybindings.json"
 alias vrc="$EDITOR ~/.vimrc"
 alias grc="$EDITOR ~/.config/ghostty/config"
@@ -762,3 +763,8 @@ add_to_path "$HOME/src/lord/bin"
 cdd() {
     pushd "$(readlink -f ${1:-.})" >/dev/null
 }
+
+if [[ -e ~/.bshrc ]]
+then
+    source ~/.bshrc
+fi
