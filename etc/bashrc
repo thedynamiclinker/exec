@@ -758,3 +758,7 @@ cd() {
 ###################
 
 add_to_path "$HOME/src/lord/bin"
+
+cdd() {
+    pushd "$(readlink -f ${1:-.})" >/dev/null
+}
