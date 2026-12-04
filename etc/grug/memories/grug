@@ -1,0 +1,23 @@
+
+there:
+    **/(we-the-nameless)/.git | \1
+
+go:
+    dn: pushd $1
+    up: popd
+
+grab:
+    readlink -f "$1" | xc       # copy absolute path to clipboard
+
+hand: however you do xclip paste I forget
+
+drop:
+    grug mv $(hand) .
+
+boop:
+    grug go dn there
+    grug make meat
+    grug grab meat
+    grug go up
+    # now grug have meat
+

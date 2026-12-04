@@ -1,0 +1,9 @@
+
+wes:
+    find . -type d -name "we-the-nameless"
+
+we:
+    wes | head -1
+
+why:
+    echo why not like this grug?
