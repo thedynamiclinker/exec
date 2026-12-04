@@ -1,0 +1,11 @@
+#!/bin/sh
+
+awk '
+!NF { next }
+!header {
+    for (i = 1; i <= NF; i++)
+        printf "%d%s", i, (i < NF ? "\t" : "\n")
+    header = 1
+}
+{ print }
+' | column -t

@@ -1,10 +1,6 @@
 # exec/etc/bashrc
 # LD's custom ~/.bashrc. Woot!
 
-#export PS4='+$EPOCHREALTIME '
-#set -x
-#exec > >(tee profile) 2>&1
-
 export EXEC="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")"
 export PATH="${EXEC}/bin:${EXEC}/lib/bash:${PATH}"
 
@@ -60,6 +56,7 @@ source dirs.sh
 #unset dirs
 declare -A dirs
 dirs+=(
+    [a]="~/src/a"
     [exec]="${EXEC}"
     [exec/bin]="${EXEC}/bin"
     [exec/lib]="${EXEC}/lib"
@@ -114,9 +111,9 @@ source colors.sh
 is_bash && {
 
     if [[ ${EUID} == 0 ]]; then
-        export PS1="${_red}\u${_gre}@${_blu}\h${_pur} \W ${_blu}\$${_end} "
+        export PS1="${_red}\u${_gre}@${_blu}\h${_whi} \W ${_red}\$${_end} "
     else
-        export PS1="${_gre}\u${_red}@${_blu}\h${_pur} \w ${_blu}\$${_end} "
+        export PS1="${_gre}\u${_red}@${_blu}\h${_red} \w ${_whi}\$${_end} "
     fi
 
     if type -P emerge &>/dev/null; then
@@ -151,7 +148,7 @@ is_bash && {
                 "${_whi}o"
             )
         fi
-        export PS1="$(echo ${PS1[@]} | tr -d ' ') ${_pur}\w ${_blu}\$ ${_end}"
+        #export PS1="$(echo ${PS1[@]} | tr -d ' ') ${_pur}\w ${_blu}\$ ${_end}"
     fi
 
     export PS2="${_blu}>>${_end} "
@@ -421,8 +418,7 @@ alias pds='prefix-date -i -s'
 alias pdt='prefix-datetime -i'
 alias ffc='ffmpeg-crop'
 alias cl='clean'
-alias ca='clean' # legacy alias, now that `clean` is the default
-alias caa='clean -a'
+alias cla='clean -a'
 
 # config files
 alias src="source ${HOME}/.bashrc"
@@ -442,6 +438,11 @@ alias lower='tr A-Z a-z'
 alias feh="feh -. -B black"
 alias entropy='binwalk -EJ'
 alias H='heisig'
+alias B='bidi -c'
+alias D='bidi -l'
+alias S='sn'
+alias M='mn'
+alias BD='bidi'
 alias P='pinyin'
 alias ct='column -t'
 
@@ -715,15 +716,25 @@ export PYTHONDONTWRITEBYTECODE=1
 # git tab completion for the juicy sexy plumbing commands!
 export GIT_COMPLETION_SHOW_ALL_COMMANDS=1
 
+# Let aliases like gls='git ls' inherit git's completion.
+shopt -s progcomp_alias 2>/dev/null || :
+
 # but don't interfere with tab completion on git commit,
 # so exclude completion for the plumbing commands
 # git commit-graph and git commit-tree
-git_completions_file="$(dirname "$(dirname "$(realpath "$(type -P git)")")")"/share/git/contrib/completion/git-completion.bash
-source <(cat "$git_completions_file" | sed -E 's@(.*__gitcomp.*--list-cmds[^)]*)[)]@\1 | grep -v commit-)@g')
+git_prefix="$(dirname "$(dirname "$(realpath "$(type -P git)")")")"
+git_completions_file="$git_prefix/share/git/contrib/completion/git-completion.bash"
+[[ -r $git_completions_file ]] || git_completions_file="$git_prefix/share/bash-completion/completions/git"
+if [[ -r $git_completions_file ]]; then
+    source <(sed -E 's@(.*__gitcomp.*--list-cmds[^)]*)[)]@\1 | grep -v commit-)@g' "$git_completions_file")
+fi
+unset git_prefix git_completions_file
 
 # complete our `gits` command the same as `git` itself,
 # since it supports all the same commands as plurals.
-___git_complete gits __git_main
+if declare -F ___git_complete >/dev/null; then
+    ___git_complete gits __git_main
+fi
 
 bunsay(){
     cowsay -f bunny "$@"
@@ -745,12 +756,17 @@ cd() {
 ###################
 ### Sui Generis ###
 ###################
-add_to_path "$HOME/src/@/bin:$PATH"
 
-# NSH (New Human Shell) mode aliases
-R() { cat "$(which "$(resolve "$1")")"; }
-W() { "$EDITOR" "$(which "$(resolve "$1")")"; }
-X() { LD "$(which "$(resolve "$1")")"; }
+add_to_path "$HOME/src/lord/bin"
 
-#unalias v
-#alias v=xdg-open
+cdd() {
+    pushd "$(readlink -f ${1:-.})" >/dev/null
+}
+
+if [[ -e ~/.bshrc ]]
+then
+    source ~/.bshrc
+    alias bshrc="$EDITOR $HOME/.bshrc && source ${HOME}/.bshrc"
+    alias rc="$EDITOR $HOME/.bshrc && source ${HOME}/.bshrc"
+
+fi
