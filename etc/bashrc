@@ -164,22 +164,7 @@ for d in ${paths[@]}; do
 done
 
 # MANPATH
-add_to_man_path () {
-    case ":${MANPATH:-}:" in
-        *:"$1":*) ;;
-        *)
-            if [[ -z ${MANPATH:-} ]]; then
-                MANPATH="$1:"
-            elif [[ $MANPATH == *: ]]; then
-                MANPATH="${MANPATH}$1:"
-            else
-                MANPATH="${MANPATH}:$1:"
-            fi
-            ;;
-    esac
-}
-
-for d in ${man_paths[@]}; do
+for d in "${man_paths[@]}"; do
     [[ -d "$d" ]] && add_to_man_path "$d"
 done
 
