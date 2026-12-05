@@ -87,7 +87,6 @@ paths=(
     "${EXEC}/bin"
     "${EXEC}/lib/bash"
     "$HOME/world/bin"
-    "$OBSIDIAN/YHWH/bin"
 )
 
 man_paths=(
