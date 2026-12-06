@@ -4,21 +4,23 @@ set -o pipefail
 
 usage() {
     cat <<'HELP'
-Usage: gits [options] <git-command> [args...]
-       gits [options] {-l|-r|-g|-d} [path]
-       gits -l [path] | gits [options] <git-command> [args...]
+Usage: gits [options] [--] <git-args...>
+       gits [options] {-l|-r|-g|-d}
+       gits -l | gits [options] [--] <git-args...>
 
-  -l, --list             Print one absolute repository path per line.
-  -r, --red              List repos with unstaged, untracked, or unmerged changes.
-  -g, --green            List repos with staged changes.
-  -d, --dirty            List repos that match either --red or --green.
+  -l, --list             Print one absolute repo path per line when Git args are omitted.
+  -r, --red              Select repos with unstaged, untracked, or unmerged changes.
+  -g, --green            Select repos with staged changes.
+  -d, --dirty            Select repos that match either --red or --green.
   -c, --changed          Keep repos with staged, unstaged, or untracked changes.
   -C, --directory PATH   Search under PATH (default: current directory).
   -L, --follow           Follow directory symlinks during discovery.
   -x, --exclude PATH     Skip PATH and its descendants. May be repeated.
   -h, --help             Show this help.
-  --                     End gits options.
+  --                     Pass all remaining arguments to Git.
 
+Git runs once per selected repo with the given arguments. Use -- before Git
+options that share a name with gits options, such as -c or -C.
 Relative excludes are resolved under the search directory. Piped input selects
 the repositories instead of searching. Relative input paths are resolved from
 the current directory. Git commands run with empty stdin when stdin is a list.
@@ -59,16 +61,12 @@ while (($#)); do
             excludes+=("$path") ;;
         -h|--help) usage; exit 0 ;;
         --) shift; break ;;
-        -*) die "unknown option: $1 (see --help)" ;;
         *) break ;;
     esac
     shift
 done
 
-if $list; then
-    (($# <= 1)) || die 'list mode takes at most one path'
-    directory=${1-$directory}
-elif (($# == 0)); then
+if (($# == 0)) && ! $list; then
     usage >&2
     exit 2
 fi
@@ -128,7 +126,7 @@ visit() {
             matches_color "$changes" || return 0
         fi
     fi
-    if $list; then
+    if (($# == 0)); then
         if [[ $repo == *$'\n'* ]]; then
             printf 'gits: cannot list a path containing a newline: %q\n' "$repo" >&2
             return 1
@@ -161,9 +159,6 @@ from_search() {
 # /dev/null is common for unattended discovery. An empty pipe selects no repos.
 if [[ ! -t 0 && ! /dev/stdin -ef /dev/null ]]; then
     from_list "$@"
-elif ! $list && [[ $1 == clone ]]; then
-    shift
-    git -C "$root" clone-all "$@"
 else
     { discover | from_search "$@"; } 3<&0
 fi

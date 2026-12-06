@@ -31,7 +31,7 @@ _gits_complete_directories() {
 _gits_complete() {
     local cur=${COMP_WORDS[COMP_CWORD]} prev cword=$COMP_CWORD
     local words=("${COMP_WORDS[@]}") git_args=()
-    local base=. listing= pending= options=1 i word dequoted_word
+    local base=. pending= options=1 i word dequoted_word
     local flags='-l --list -r --red -g --green -d --dirty -c --changed -C --directory -x --exclude -L --follow -h --help --'
     COMPREPLY=()
     if declare -F _get_comp_words_by_ref >/dev/null; then
@@ -50,8 +50,7 @@ _gits_complete() {
             continue
         fi
         case $word in
-            -l|--list|-r|--red|-g|--green|-d|--dirty) listing=1 ;;
-            -c|--changed|-L|--follow|--exclude=*) ;;
+            -l|--list|-r|--red|-g|--green|-d|--dirty|-c|--changed|-L|--follow|--exclude=*) ;;
             -C|--directory|-x|--exclude) pending=$word ;;
             --directory=*)
                 _gits_completion_path_word "${word#*=}"
@@ -78,15 +77,11 @@ _gits_complete() {
                 ;;
             -*)
                 mapfile -t COMPREPLY < <(compgen -W "$flags" -- "$cur")
-                return
+                if ((${#COMPREPLY[@]})); then return; fi
                 ;;
         esac
     fi
 
-    if [[ $listing ]]; then
-        ((i < cword)) || _gits_complete_directories "$cur" .
-        return 0
-    fi
     [[ $base == . ]] || git_args=(-C "$base")
     if declare -F __git_main >/dev/null; then
         words=(git "${git_args[@]}" "${words[@]:i}")
