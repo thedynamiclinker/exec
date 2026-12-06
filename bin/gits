@@ -1,70 +1,144 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
-# lib
+set -o pipefail
 
-if [[ ! -t 1 ]]; then
-    red=""
-    blu=""
-    whi=""
-    end=""
-else
-    red="${end}\e[1;31m"
-    blu="${end}\e[1;34m"
-    whi="${end}\e[1;39m"
-    end="\e[00m"
-fi
+usage() {
+    cat <<'HELP'
+Usage: gits [options] <git-command> [args...]
+       gits [options] -l [path]
+       gits -l [path] | gits [options] <git-command> [args...]
 
-root="$PWD"
+  -l, --list             Print one absolute repository path per line.
+  -c, --changed          Keep repos with staged, unstaged, or untracked changes.
+  -C, --directory PATH   Search under PATH (default: current directory).
+  -L, --follow           Follow directory symlinks during discovery.
+  -x, --exclude PATH     Skip PATH and its descendants. May be repeated.
+  -h, --help             Show this help.
+  --                     End gits options.
 
-push() { 
-    local d="$1";
-    pushd "$d" > /dev/null;
-    dir="${d/$root/}"
-    dir="${dir#/}"
-    printf "${whi}...${red}(${blu}${dir}${whi}${end}\n"
+Relative excludes are resolved under the search directory. Piped input selects
+the repositories instead of searching. Relative input paths are resolved from
+the current directory. Git commands run with empty stdin when stdin is a list.
+HELP
 }
 
-pop() { 
-    dir="${PWD/$root/}"
-    dir="${dir#/}"
-    popd > /dev/null;
-    printf "${whi}...${blu}${dir}${red})${end}\n"
+die() {
+    printf 'gits: %s\n' "$*" >&2
+    exit 2
 }
 
-# main
-
-if [ -z $1 ]; then
-    echo "usage: $(basename $0) <git-command> [dir]"
-    exit 1
-fi
-
-cmd="${1}"
-dir="${PWD}"
-
-if [[ $cmd == clone ]]; then
+list=false
+changed=false
+follow=-H
+directory=.
+excludes=()
+while (($#)); do
+    case $1 in
+        -l|--list) list=true ;;
+        -c|--changed) changed=true ;;
+        -L|--follow) follow=-L ;;
+        -C|--directory|-x|--exclude)
+            (($# > 1)) && [[ -n $2 ]] || die "$1 requires a path"
+            case $1 in
+                -C|--directory) directory=$2 ;;
+                *) excludes+=("$2") ;;
+            esac
+            shift ;;
+        --directory=*) directory=${1#*=}
+            [[ -n $directory ]] || die '--directory requires a path' ;;
+        --exclude=*) path=${1#*=}
+            [[ -n $path ]] || die '--exclude requires a path'
+            excludes+=("$path") ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; break ;;
+        -*) die "unknown option: $1 (see --help)" ;;
+        *) break ;;
+    esac
     shift
-    git clone-all $*
-    exit 0
-fi
-
-if [ ! -d "$dir" ]; then
-    echo "error: not a directory: $2" >&2
-    exit 1
-fi
-
-pushd "$dir" >/dev/null
-find -L "$dir" -maxdepth 4 -type d -name .git -exec dirname '{}' ';' \
-    | sort \
-    | while read repo; do
-
-    [ ! -d "$repo/.git" ] && continue
-
-    # now we know it's a repo
-
-    echo "=================" >&2
-    push "$repo" >&2
-    git "$@"
-    pop >&2
 done
-echo "=================" >&2
-popd >/dev/null
+
+if $list; then
+    (($# <= 1)) || die '--list takes at most one path'
+    directory=${1-$directory}
+elif (($# == 0)); then
+    usage >&2
+    exit 2
+fi
+
+[[ -d $directory ]] || die "not a directory: $directory"
+root=$(realpath -ms -- "$directory") || exit 2
+for index in "${!excludes[@]}"; do
+    path=${excludes[index]}
+    [[ $path = /* ]] || path=$root/$path
+    excludes[index]=$(realpath -ms -- "$path") || exit 2
+done
+
+discover() {
+    local path
+    local -a prune=()
+    for path in "${excludes[@]}"; do
+        # find treats -path operands as patterns, even inside shell quotes.
+        path=${path//\\/\\\\}
+        path=${path//\*/\\*}
+        path=${path//\?/\\?}
+        path=${path//\[/\\[}
+        prune+=(-path "$path" -prune -o)
+    done
+    find "$follow" "$root" "${prune[@]}" -name .git \( -type d -o -type f \) -prune -printf '%h\0' |
+        sort -zu
+}
+
+visit() {
+    local repo=$1 excluded prefix changes
+    shift
+    for excluded in "${excludes[@]}"; do
+        [[ $excluded == / || $repo == "$excluded" || $repo == "$excluded/"* ]] && return 0
+    done
+    if [[ ! -e $repo/.git ]] ||
+        ! prefix=$(git -C "$repo" rev-parse --show-prefix 2>/dev/null) || [[ -n $prefix ]]; then
+        printf 'gits: not a repository root: %s\n' "$repo" >&2
+        return 1
+    fi
+    if $changed; then
+        changes=$(git --no-optional-locks -C "$repo" status --porcelain=v1 --untracked-files=normal) || return
+        [[ -n $changes ]] || return 0
+    fi
+    if $list; then
+        if [[ $repo == *$'\n'* ]]; then
+            printf 'gits: cannot list a path containing a newline: %q\n' "$repo" >&2
+            return 1
+        fi
+        printf '%s\n' "$repo"
+    else
+        printf '=== %s ===\n' "$repo" >&2
+        git -C "$repo" "$@"
+    fi
+}
+
+from_list() {
+    local repo status=0
+    while IFS= read -r repo || [[ -n $repo ]]; do
+        [[ -n $repo ]] || continue
+        repo=$(realpath -ms -- "$repo") || { status=1; continue; }
+        visit "$repo" "$@" </dev/null || status=$?
+    done
+    return "$status"
+}
+
+from_search() {
+    local repo status=0
+    while IFS= read -r -d '' repo; do
+        visit "$repo" "$@" <&3 || status=$?
+    done
+    return "$status"
+}
+
+# /dev/null is common for unattended discovery. An empty pipe selects no repos.
+if [[ ! -t 0 && ! /dev/stdin -ef /dev/null ]]; then
+    from_list "$@"
+elif ! $list && [[ $1 == clone ]]; then
+    shift
+    git -C "$root" clone-all "$@"
+else
+    { discover | from_search "$@"; } 3<&0
+fi
