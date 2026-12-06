@@ -13,14 +13,15 @@ Usage: makes [options] [--] <make-args...>
   -i, --if TARGET        Select directories declaring TARGET. Run TARGET if no make args are given.
   -C, --directory PATH    Search under PATH (default: current directory).
   -L, --follow            Follow directory symlinks during discovery.
-  -x, --exclude PATH      Skip PATH and its descendants. May be repeated.
+  -x, --exclude PATH      Skip a directory and its descendants. May be repeated.
   -h, --help              Show this help.
   --                      Pass all remaining arguments to make.
 
 'tab' lists explicit targets per directory. Use 'makes -- tab' to build a target
 named tab. Listing and filtering targets parse Makefiles with GNU Make.
-Relative excludes are resolved under the search directory. Piped input selects
-directories instead of searching, for example 'makes --list | makes open'.
+Bundle short options as in 'makes -lx vendor'. A bare exclude name matches
+at any depth. Use './name' for a path relative to the search directory.
+Piped input selects directories, for example 'makes --list | makes open'.
 Relative input paths are resolved from the current directory. Use -- before
 make options that share a name with makes options, such as -C or -i.
 HELP
@@ -38,6 +39,20 @@ follow=-H
 directory=.
 excludes=()
 while (($#)); do
+    if ((${#1} > 2)) && [[ $1 =~ ^-([lLh]*)([Cxi].*)?$ ]]; then
+        flags=${BASH_REMATCH[1]}
+        argument=${BASH_REMATCH[2]}
+        short=()
+        for ((i=0; i<${#flags}; i++)); do
+            short+=("-${flags:i:1}")
+        done
+        if [[ -n $argument ]]; then
+            short+=("-${argument:0:1}")
+            [[ ${#argument} == 1 ]] || short+=("${argument:1}")
+        fi
+        shift
+        set -- "${short[@]}" "$@"
+    fi
     case $1 in
         -l|--list) list=true ;;
         -L|--follow) follow=-L ;;
@@ -82,20 +97,26 @@ fi
 root=$(realpath -ms -- "$directory") || exit 2
 for index in "${!excludes[@]}"; do
     path=${excludes[index]}
+    case $path in
+        .|..|*/*) ;;
+        *) continue ;;
+    esac
     [[ $path = /* ]] || path=$root/$path
     excludes[index]=$(realpath -ms -- "$path") || exit 2
 done
 
 discover() {
-    local path
+    local path predicate
     local -a prune=()
     for path in "${excludes[@]}"; do
+        predicate=-name
+        [[ $path != /* ]] || predicate=-path
         # find treats -path operands as patterns, even inside shell quotes.
         path=${path//\\/\\\\}
         path=${path//\*/\\*}
         path=${path//\?/\\?}
         path=${path//\[/\\[}
-        prune+=(-path "$path" -prune -o)
+        prune+=("$predicate" "$path" -type d -prune -o)
     done
     find "$follow" "$root" "${prune[@]}" -type d -name .git -prune -o \
         \( -name Makefile -o -name makefile -o -name GNUmakefile \) \
@@ -145,10 +166,17 @@ targets() (
 )
 
 visit() {
-    local dir=$1 excluded makefile listing line
+    local dir=$1 excluded makefile listing line subtree=$1
     shift
+    if [[ $dir == "$root" || $dir == "$root/"* ]]; then
+        subtree="/${root##*/}${dir#"$root"}"
+    fi
     for excluded in "${excludes[@]}"; do
-        [[ $excluded == / || $dir == "$excluded" || $dir == "$excluded/"* ]] && return 0
+        if [[ $excluded == /* ]]; then
+            [[ $excluded == / || $dir == "$excluded" || $dir == "$excluded/"* ]] && return 0
+        elif [[ $subtree/ == *"/$excluded/"* ]]; then
+            return 0
+        fi
     done
     for makefile in GNUmakefile makefile Makefile; do
         [[ -f $dir/$makefile ]] && break
