@@ -5,13 +5,16 @@ set -o pipefail
 usage() {
     cat <<'HELP'
 Usage: gits [options] [--] <git-args...>
-       gits [options] {-l|-r|-g|-d}
+       gits [options] {-l|-r|-g|-d|-a|-u|-p}
        gits -l | gits [options] [--] <git-args...>
 
   -l, --list             Print one absolute repo path per line when Git args are omitted.
   -r, --red              Select repos with unstaged, untracked, or unmerged changes.
   -g, --green            Select repos with staged changes.
   -d, --dirty            Select repos that match either --red or --green.
+  -a, --ahead            Select clean repos ahead of their tracked upstream.
+  -u, --unpushed         Select dirty repos, repos ahead, or local history without an upstream.
+  -p, --pushed           Select repos with no unpushed work.
   -c, --changed          Keep repos with staged, unstaged, or untracked changes.
   -C, --directory PATH   Search under PATH (default: current directory).
   -L, --follow           Follow directory symlinks during discovery.
@@ -21,6 +24,7 @@ Usage: gits [options] [--] <git-args...>
 
 Git runs once per selected repo with the given arguments. Use -- before Git
 options that share a name with gits options, such as -c or -C.
+Remote state uses local upstream refs. gits does not fetch.
 Relative excludes are resolved under the search directory. Piped input selects
 the repositories instead of searching. Relative input paths are resolved from
 the current directory. Git commands run with empty stdin when stdin is a list.
@@ -36,6 +40,9 @@ list=false
 changed=false
 red=false
 green=false
+ahead=false
+unpushed=false
+pushed=false
 follow=-H
 directory=.
 excludes=()
@@ -45,6 +52,9 @@ while (($#)); do
         -r|--red) list=true; red=true ;;
         -g|--green) list=true; green=true ;;
         -d|--dirty) list=true; red=true; green=true ;;
+        -a|--ahead) list=true; ahead=true ;;
+        -u|--unpushed) list=true; unpushed=true ;;
+        -p|--pushed) list=true; pushed=true ;;
         -c|--changed) changed=true ;;
         -L|--follow) follow=-L ;;
         -C|--directory|-x|--exclude)
@@ -94,18 +104,43 @@ discover() {
         sort -zu
 }
 
-matches_color() {
-    local kind xy
-    while IFS=' ' read -r kind xy _; do
+matches_state() {
+    local kind xy value rest
+    local worktree=false index=false initial=false compared=false commits_ahead=false
+    while IFS=' ' read -r kind xy value rest; do
         case $kind in
-            '?'|u) $red && return 0 ;;
+            '?'|u) worktree=true ;;
             1|2)
                 # XY describes the index and worktree, in that order.
-                $red && [[ ${xy:1:1} != . ]] && return 0
-                $green && [[ ${xy:0:1} != . ]] && return 0 ;;
+                [[ ${xy:1:1} == . ]] || worktree=true
+                [[ ${xy:0:1} == . ]] || index=true ;;
+            '#')
+                case $xy in
+                    branch.oid) [[ $value != '(initial)' ]] || initial=true ;;
+                    branch.ab)
+                        compared=true
+                        [[ $value == +0 ]] || commits_ahead=true ;;
+                esac ;;
         esac
     done <<< "$1"
-    return 1
+
+    if $changed && ! $worktree && ! $index; then
+        return 1
+    fi
+    if { $red && $worktree; } || { $green && $index; }; then
+        return 0
+    fi
+    if $ahead && $commits_ahead && ! $worktree && ! $index; then
+        return 0
+    fi
+
+    # A branch with history but no comparable upstream has no proof of a push.
+    local local_work=false
+    if $worktree || $index || $commits_ahead || { ! $compared && ! $initial; }; then
+        local_work=true
+    fi
+    { $unpushed && $local_work; } || { $pushed && ! $local_work; } ||
+        { $changed && ! $red && ! $green && ! $ahead && ! $unpushed && ! $pushed; }
 }
 
 visit() {
@@ -119,12 +154,13 @@ visit() {
         printf 'gits: not a repository root: %s\n' "$repo" >&2
         return 1
     fi
-    if $changed || $red || $green; then
-        changes=$(git --no-optional-locks -C "$repo" status --porcelain=v2 --untracked-files=normal) || return
-        [[ -n $changes ]] || return 0
-        if $red || $green; then
-            matches_color "$changes" || return 0
+    if $changed || $red || $green || $ahead || $unpushed || $pushed; then
+        local -a state_options=()
+        if $ahead || $unpushed || $pushed; then
+            state_options=(--branch --ahead-behind)
         fi
+        changes=$(git --no-optional-locks -C "$repo" status --porcelain=v2 --untracked-files=normal "${state_options[@]}") || return
+        matches_state "$changes" || return 0
     fi
     if (($# == 0)); then
         if [[ $repo == *$'\n'* ]]; then
