@@ -1,29 +1,39 @@
 #!/usr/bin/env bash
 
 set -o pipefail
+source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/bash/project-dirs.sh" || exit
 
 usage() {
     cat <<'HELP'
 Usage: makes [options] [--] <make-args...>
+       makes [options] make
        makes [options] tab
        makes [options] --list
        makes --if TARGET [make-args...]
+       makes --open --if TARGET
 
   -l, --list             Print one absolute Makefile directory per line when make args are omitted.
-  -i, --if TARGET        Select directories declaring TARGET. Run TARGET if no make args are given.
+  -i, --if TARGET        Select directories declaring TARGET. With no make args, list them
+                         or start all matching servers for TARGET=serve.
+      --open             Run the selected category's explicit open-TARGET recipes.
   -C, --directory PATH    Search under PATH (default: current directory).
-  -L, --follow            Follow directory symlinks during discovery.
-  -x, --exclude PATH      Skip a directory and its descendants. May be repeated.
+  -P, --physical          Do not follow directory symlinks. The default follows them.
+  -x, --exclude REGEX     Filter absolute directory paths as with grep -Pv. May be repeated.
+  -n, --dry-run           Print the Make commands instead of running them.
+  -v, --verbose           Report skipped stdin paths on stdout.
   -h, --help              Show this help.
   --                      Pass all remaining arguments to make.
 
-'tab' lists explicit targets per directory. Use 'makes -- tab' to build a target
-named tab. Listing and filtering targets parse Makefiles with GNU Make.
-Bundle short options as in 'makes -lx vendor'. A bare exclude name matches
-at any depth. Use './name' for a path relative to the search directory.
+'make' runs the default target, and 'tab' lists explicit targets per directory.
+Use 'makes -- make' or 'makes -- tab' to build a target with either name.
+Target inspection parses Makefiles with GNU Make and stops before any recipes.
+An --if scan skips Makefiles that cannot be parsed. Use 'makes -C PATH tab'
+to see diagnostics for a specific directory.
+Bundle short options as in 'makes -lx vendor'. Quote regexes with shell
+metacharacters, for example 'makes -l -x "/(vendor|build)(/|$)"'.
 Piped input selects directories, for example 'makes --list | makes open'.
-Relative input paths are resolved from the current directory. Use -- before
-make options that share a name with makes options, such as -C or -i.
+Relative paths are resolved from the current directory. Make commands get
+empty stdin in this mode. Use -- before Make options that share a makes option.
 HELP
 }
 
@@ -34,41 +44,37 @@ die() {
 
 list=false
 literal=false
+open=false
 target=
-follow=-H
+follow=-L
+dry_run=false
+verbose=false
 directory=.
 excludes=()
 while (($#)); do
-    if ((${#1} > 2)) && [[ $1 =~ ^-([lLh]*)([Cxi].*)?$ ]]; then
-        flags=${BASH_REMATCH[1]}
-        argument=${BASH_REMATCH[2]}
-        short=()
-        for ((i=0; i<${#flags}; i++)); do
-            short+=("-${flags:i:1}")
-        done
-        if [[ -n $argument ]]; then
-            short+=("-${argument:0:1}")
-            [[ ${#argument} == 1 ]] || short+=("${argument:1}")
-        fi
+    if project_short_options "$1" lPvnh Cxi; then
         shift
         set -- "${short[@]}" "$@"
     fi
     case $1 in
         -l|--list) list=true ;;
-        -L|--follow) follow=-L ;;
+        -P|--physical) follow=-P ;;
+        --open) open=true ;;
+        -n|--dry-run) dry_run=true ;;
+        -v|--verbose) verbose=true ;;
         -C|--directory|-x|--exclude|-i|--if)
-            (($# > 1)) && [[ -n $2 ]] || die "$1 requires an argument"
+            (($# > 1)) || die "$1 requires an argument"
             case $1 in
-                -C|--directory) directory=$2 ;;
-                -i|--if) target=$2 ;;
+                -C|--directory) directory=$2
+                    [[ -n $directory ]] || die "$1 requires a path" ;;
+                -i|--if) target=$2
+                    [[ -n $target ]] || die "$1 requires a target" ;;
                 *) excludes+=("$2") ;;
             esac
             shift ;;
         --directory=*) directory=${1#*=}
             [[ -n $directory ]] || die '--directory requires a path' ;;
-        --exclude=*) path=${1#*=}
-            [[ -n $path ]] || die '--exclude requires a path'
-            excludes+=("$path") ;;
+        --exclude=*) excludes+=("${1#*=}") ;;
         --if=*) target=${1#*=}
             [[ -n $target ]] || die '--if requires a target' ;;
         -h|--help) usage; exit 0 ;;
@@ -78,47 +84,34 @@ while (($#)); do
     shift
 done
 
+parallel_serve=false
+if $open; then
+    [[ -n $target && $# == 0 ]] || die '--open requires --if TARGET and no make arguments'
+    # Recursive discovery may also find standalone sub-builds with no primary opener.
+    target=open-$target
+    if ! $list; then set -- "$target"; fi
+elif [[ $target == serve && $# == 0 ]] && ! $list && ! $literal; then
+    parallel_serve=true
+    set -- serve
+fi
+
 mode=run
 if ! $literal && (($# == 1)) && [[ $1 == tab ]]; then
     mode=tab
     shift
+elif ! $literal && (($# == 1)) && [[ $1 == make ]]; then
+    shift
 elif (($# == 0)); then
-    if $list; then
+    if $list || [[ -n $target ]]; then
         mode=list
-    elif [[ -n $target ]]; then
-        set -- -- "$target"
     else
         usage >&2
         exit 2
     fi
 fi
 
-[[ -d $directory ]] || die "not a directory: $directory"
-root=$(realpath -ms -- "$directory") || exit 2
-for index in "${!excludes[@]}"; do
-    path=${excludes[index]}
-    case $path in
-        .|..|*/*) ;;
-        *) continue ;;
-    esac
-    [[ $path = /* ]] || path=$root/$path
-    excludes[index]=$(realpath -ms -- "$path") || exit 2
-done
-
 discover() {
-    local path predicate
-    local -a prune=()
-    for path in "${excludes[@]}"; do
-        predicate=-name
-        [[ $path != /* ]] || predicate=-path
-        # find treats -path operands as patterns, even inside shell quotes.
-        path=${path//\\/\\\\}
-        path=${path//\*/\\*}
-        path=${path//\?/\\?}
-        path=${path//\[/\\[}
-        prune+=("$predicate" "$path" -type d -prune -o)
-    done
-    find "$follow" "$root" "${prune[@]}" -type d -name .git -prune -o \
+    project_find -type d -name .git -prune -o \
         \( -name Makefile -o -name makefile -o -name GNUmakefile \) \
         \( -type f -o -xtype f \) -printf '%h\0' |
         sort -zu
@@ -126,25 +119,23 @@ discover() {
 
 targets() (
     local dir=$1 makefile=$2
-    shift 2
-    local database messages stop="makes finished reading the makefiles"
+    local listing messages wanted= status=0 stop="makes finished reading the makefiles"
+    local -a probe_status
+    if [[ $mode != tab ]]; then wanted=$target; fi
     messages=$(mktemp) || exit
     trap 'unlink -- "$messages"' EXIT
 
     # Make prints its database even on a parse error. Stop at the end of a
     # synthetic makefile so neither recipes nor missing includes are built.
-    database=$(LC_ALL=C make -C "$dir" --no-print-directory -rpq \
-        -f "$makefile" -f - -- "$@" 2>"$messages" <<<"\$(error $stop)")
-    if ! grep -Fq -- "*** $stop.  Stop." "$messages"; then
-        cat "$messages" >&2
-        printf 'makes: could not read targets in %s\n' "$dir" >&2
-        exit 1
-    fi
-    grep -Fv -- "*** $stop.  Stop." "$messages" >&2 || :
-
+    # Supplying a goal here would let goal-forwarding Makefiles invent it.
+    # Some databases are tens of megabytes. Only capture the selected names.
     # The Files section distinguishes declared targets from mere prerequisites.
     # The early stop leaves phony-only targets marked as prerequisites.
-    awk '
+    listing=$(
+        LC_ALL=C make -C "$dir" --no-print-directory -rpq \
+            -f "$makefile" -f - 2>"$messages" <<<"\$(error $stop)" |
+        MAKES_WANTED="$wanted" awk '
+        BEGIN { wanted = ENVIRON["MAKES_WANTED"] }
         /^# Files$/ { files = 1; next }
         /^# files hash-table stats:/ { files = 0 }
         !files { next }
@@ -153,41 +144,62 @@ targets() (
             name = substr($0, 1, RSTART - 1)
             if (name == ".PHONY")
                 phony = phony " " substr($0, RSTART + RLENGTH) " "
-            else if (name !~ /^\.(DEFAULT|DELETE_ON_ERROR|EXPORT_ALL_VARIABLES|IGNORE|INTERMEDIATE|LOW_RESOLUTION_TIME|NOTINTERMEDIATE|NOTPARALLEL|ONESHELL|POSIX|PRECIOUS|SECONDARY|SECONDEXPANSION|SILENT|SUFFIXES|WAIT)$/)
+            else if ((wanted == "" || name == wanted) &&
+                     name !~ /^\.(DEFAULT|DELETE_ON_ERROR|EXPORT_ALL_VARIABLES|IGNORE|INTERMEDIATE|LOW_RESOLUTION_TIME|NOTINTERMEDIATE|NOTPARALLEL|ONESHELL|POSIX|PRECIOUS|SECONDARY|SECONDEXPANSION|SILENT|SUFFIXES|WAIT)$/)
                 declared[name] = !prerequisite || declared[name]
             prerequisite = 0
         }
         END {
+            # The database prints .PHONY as a space-separated list. Index it
+            # once when listing all targets. Names with spaces still need
+            # a literal match because Make prints them without escapes.
+            if (wanted == "") {
+                count = split(phony, names, / /)
+                for (i = 1; i <= count; i++)
+                    if (names[i] in declared)
+                        declared[names[i]] = 1
+            }
             for (name in declared)
-                if (declared[name] || index(phony, " " name " "))
+                if (declared[name] || ((wanted != "" || index(name, " ")) &&
+                                      index(phony, " " name " ")))
                     print name
         }
-    ' <<<"$database" | sort -u
+        ' | sort -u
+        probe_status=("${PIPESTATUS[@]}")
+        ((probe_status[1] == 0 && probe_status[2] == 0)) || exit 1
+        exit "${probe_status[0]}"
+    ) || status=$?
+    if ((status != 2)) || ! grep -Fq -- "*** $stop.  Stop." "$messages"; then
+        if [[ -n $target && $mode != tab ]] && ((status == 2)); then
+            exit 0
+        fi
+        grep -Fv -- "*** $stop.  Stop." "$messages" >&2 || :
+        printf 'makes: could not read targets in %s\n' "$dir" >&2
+        exit 1
+    fi
+    if [[ $mode == tab ]]; then
+        grep -Fv -- "*** $stop.  Stop." "$messages" >&2 || :
+    fi
+    if [[ -n $listing ]]; then printf '%s\n' "$listing"; fi
 )
 
 visit() {
-    local dir=$1 excluded makefile listing line subtree=$1
+    local dir=$1 makefile listing line
     shift
-    if [[ $dir == "$root" || $dir == "$root/"* ]]; then
-        subtree="/${root##*/}${dir#"$root"}"
-    fi
-    for excluded in "${excludes[@]}"; do
-        if [[ $excluded == /* ]]; then
-            [[ $excluded == / || $dir == "$excluded" || $dir == "$excluded/"* ]] && return 0
-        elif [[ $subtree/ == *"/$excluded/"* ]]; then
-            return 0
-        fi
-    done
     for makefile in GNUmakefile makefile Makefile; do
         [[ -f $dir/$makefile ]] && break
     done
     if [[ ! -f $dir/$makefile ]]; then
-        printf 'makes: no Makefile in %s\n' "$dir" >&2
-        return 1
+        project_invalid_path "makes: no Makefile in $dir"
+        return
     fi
     if [[ -n $target ]]; then
-        listing=$(targets "$dir" "$makefile" "$target") || return
-        grep -Fxq -- "$target" <<<"$listing" || return 0
+        listing=$(targets "$dir" "$makefile") || return
+        if [[ $mode == tab ]]; then
+            grep -Fxq -- "$target" <<<"$listing" || return 0
+        else
+            [[ $listing == "$target" ]] || return 0
+        fi
     elif [[ $mode == tab ]]; then
         listing=$(targets "$dir" "$makefile") || return
     fi
@@ -205,32 +217,43 @@ visit() {
                 [[ -z $line ]] || printf '  %s\n' "$line"
             done <<<"$listing" ;;
         run)
-            printf '=== %s ===\n' "$dir" >&2
-            (cd -- "$dir" && make "$@") ;;
+            if $dry_run; then
+                printf '(cd -- %q && ' "$dir"
+                project_print_args make "$@"
+                printf ')\n'
+            else
+                printf '=== %s ===\n' "$dir" >&2
+                (cd -- "$dir" && make "$@")
+            fi ;;
     esac
 }
 
-from_list() {
-    local dir status=0
-    while IFS= read -r dir || [[ -n $dir ]]; do
-        [[ -n $dir ]] || continue
-        dir=$(realpath -ms -- "$dir") || { status=1; continue; }
-        visit "$dir" "$@" </dev/null || status=$?
-    done
+serve_all() {
+    local directories dir pid status=0
+    local -a servers=()
+    directories=$(mode=list; project_scan) || return
+    [[ -n $directories ]] || return 0
+
+    # A process group per recipe lets Ctrl+C stop make and its server together.
+    set -m
+    stop_servers() {
+        local pid
+        for pid in "${servers[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || :; done
+        wait
+    }
+    trap 'stop_servers; exit 130' INT
+    trap 'stop_servers; exit 143' TERM
+    while IFS= read -r dir; do
+        printf '=== %s ===\n' "$dir" >&2
+        (cd -- "$dir" && exec make serve) </dev/null &
+        servers+=("$!")
+    done <<<"$directories"
+    for pid in "${servers[@]}"; do wait "$pid" || status=$?; done
     return "$status"
 }
 
-from_search() {
-    local dir status=0
-    while IFS= read -r -d '' dir; do
-        visit "$dir" "$@" <&3 || status=$?
-    done
-    return "$status"
-}
-
-# Like gits, /dev/null means discovery and an empty pipe selects no directories.
-if [[ ! -t 0 && ! /dev/stdin -ef /dev/null ]]; then
-    from_list "$@"
+if $parallel_serve && ! $dry_run; then
+    serve_all
 else
-    { discover | from_search "$@"; } 3<&0
+    project_scan "$@"
 fi

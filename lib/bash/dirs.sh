@@ -36,24 +36,32 @@ dir_is_available() {
     [[ -n "$val" ]] && [[ -d "$val" ]]
 }
 
+builtin unalias c 2>/dev/null || :
 c() {
-    [[ -z $1 ]] && cd && return 0
-
-    case "$1" in
-        -|..) cd "$1"; return 0;;
+    case ${1-} in
+        '') cd; return ;;
+        -|..) cd "$1"; return ;;
     esac
 
     local path
-    path=$(p "$1") || return
-    pushd "$path" >/dev/null || return
+    # Resolve the shortcut through the dirs array.
+    path=$(CDPATH= p "$1") || return
+    path=$(realpath -- "$path") || return
+    pushd -- "$path" >/dev/null || return
     clip_prompt_if_its_super_long
-    cd "$(realpath "$PWD")" # jesus...
 }
 
 p() {
+    local key="${1:-}" suffix= path=
+    # Resolve CDPATH destinations without changing the caller's directory.
+    if [[ -n ${CDPATH-} && -n $key && $key != - && ! -d $key ]] &&
+        path=$(builtin cd -- "$key" >/dev/null 2>&1 && builtin pwd); then
+        printf '%s\n' "$path"
+        return
+    fi
+
     # The longest matching key wins: an explicit exec/etc key can point
     # somewhere other than the etc directory beneath exec.
-    local key="${1:-}" suffix= path=
     while [[ -n $key ]]; do
         path="${dirs[$key]}"
         [[ -n $path ]] && break
@@ -96,10 +104,12 @@ with() {
 }
 
 ensure_in() {
-    # a version of c that doesn't re-push "$1" onto dir stack if we're already in there
     local path
     path=$(p "${1:-}") || return
-    if [[ "$(realpath "$PWD")" != "$(realpath "$path")" ]]; then c "$1"; fi
+    path=$(realpath -- "$path") || return
+    [[ $PWD -ef $path ]] && return 0
+    pushd -- "$path" >/dev/null || return
+    clip_prompt_if_its_super_long
 }
 
 push() {
@@ -121,6 +131,9 @@ pop() {
 _bash_complete_using_dirs_array() {
     local word="${2-${COMP_WORDS[COMP_CWORD]}}" key parent path
     COMPREPLY=()
+    if [[ ${1-} == c ]]; then
+        local CDPATH=
+    fi
 
     # $2 has its opening quote removed. Decode unquoted backslash escapes
     # without eval; ordinary filesystem paths use Bash's native completion.

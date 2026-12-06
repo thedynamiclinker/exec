@@ -42,8 +42,7 @@ fi
 ######################
 ### the dirs array ###
 ### ============== ###
-### cd to anywhere ###
-### from anywhere! ###
+### named places   ###
 ######################
 
 # used by:
@@ -220,9 +219,9 @@ is_linux && {
 
     # terminal colors
     [[ "$TERM" = "xterm" ]] && export TERM=xterm-256color
-    [[ "$TERM" = "linux" ]] && export DISPLAY=:0.0 # to fix ipython's crash on ttys
+    [[ "$TERM" = "linux" ]] && export DISPLAY="${DISPLAY:-:0.0}" # to fix ipython's crash on ttys
 
-    export XAUTHORITY="$HOME/.Xauthority"
+    export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
 
     # set the terminal's title bar
     PROMPT_COMMAND='echo -ne "\e]0;Your command is my wish: ${PWD##*/}\007"'
@@ -407,12 +406,12 @@ alias cla='clean -a'
 # config files
 alias src="source ${HOME}/.bashrc"
 alias brc="$EDITOR ${HOME}/.bashrc && source ${HOME}/.bashrc"
-alias brce="c exec && $EDITOR ${EXEC}/etc/bashrc && source ${HOME}/.bashrc"
+alias brce='cd -- "$EXEC" && $EDITOR "$EXEC/etc/bashrc" && source "$HOME/.bashrc"'
 alias vsrcrc="$EDITOR ~/.config/Code/User/keybindings.json"
 alias vrc="$EDITOR ~/.vimrc"
 alias grc="$EDITOR ~/.config/ghostty/config"
 alias cgrc="cat ~/.config/ghostty/config"
-alias lrc="c exec && $EDITOR etc/lord/AGENTS.md"
+alias lrc='cd exec && $EDITOR etc/lord/AGENTS.md'
 
 # general
 alias xa='xargs'
@@ -470,8 +469,81 @@ alias ssrnm='sudo systemctl restart NetworkManager'
 alias ssrldm='sudo systemctl restart lightdm'
 
 # cds
-alias de="c desktop && clear"
-alias cdb="c bin"
+_cds_browse() (
+    local work view path dir name chosen count=0
+    command -v ranger >/dev/null || { printf 'cds: ranger is required\n' >&2; exit 1; }
+    work=$(mktemp -d /tmp/cds.XXXXXXXX) || exit
+    trap 'find "$work" -depth -delete' EXIT
+    view=$work/dirs
+    mkdir -- "$view" || exit
+
+    while IFS= read -r path || [[ -n $path ]]; do
+        [[ -n $path && -d $path ]] || continue
+        dir=$(realpath -e -- "$path") || continue
+        # Number the links so directories with the same name remain distinct.
+        printf -v name '%04d %s' "$((++count))" "${dir##*/}"
+        ln -s -- "$dir" "$view/$name" || exit
+    done
+    ((count)) || { printf 'cds: no directories on stdin\n' >&2; exit 1; }
+
+    # Ranger needs the terminal after the directory list has consumed stdin.
+    command ranger --clean --show-only-dirs --choosedir="$work/choice" \
+        --cmd='map <CR> chain move right=1; quit' \
+        --cmd="map Q chain cd $view; quit" \
+        --cmd='echo Enter selects. Left and Right browse. q uses this directory. Q cancels.' \
+        "$view" </dev/tty >/dev/tty || exit
+    [[ -s $work/choice ]] || exit 0
+    IFS= read -r chosen <"$work/choice" || :
+    [[ -d $chosen && ! $chosen -ef $view && ! $chosen -ef $work ]] || exit 0
+    realpath -e -- "$chosen"
+)
+
+_cds_apply() {
+    local status=$? chosen
+    if [[ -f $_cds_pending && -O $_cds_pending && ! -L $_cds_pending ]]; then
+        IFS= read -r -d '' chosen <"$_cds_pending" || chosen=
+        unlink -- "$_cds_pending"
+        [[ -z $chosen ]] || builtin cd -- "$chosen"
+    fi
+    return "$status"
+}
+
+cds() {
+    local chosen staging
+    if [[ ${1-} == --help || -t 0 ]]; then
+        printf '%s\n' 'Usage: directory-list | cds' \
+            'Left and Right browse. Enter selects the highlighted directory.' \
+            'q selects the current directory. Q cancels.'
+        return
+    fi
+    chosen=$(_cds_browse) || return
+    [[ -n $chosen ]] || return 0
+    if [[ $BASHPID == "${_cds_parent:-$BASHPID}" ]]; then
+        builtin cd -- "$chosen"
+    else
+        # Bash runs the last command of a pipeline in a child. Let the next
+        # prompt apply the selection in the interactive parent.
+        staging=$(mktemp "${_cds_pending}.XXXXXXXX") || return
+        if ! (printf '%s\0' "$chosen" >"$staging" &&
+            mv -T -- "$staging" "$_cds_pending"); then
+            [[ ! -e $staging ]] || unlink -- "$staging"
+            return 1
+        fi
+    fi
+}
+
+if [[ $- == *i* ]]; then
+    if [[ ${_cds_parent-} != "$BASHPID" ]]; then
+        _cds_parent=$BASHPID
+        _cds_pending=/tmp/.cds-choice.$BASHPID.$RANDOM.$RANDOM
+    fi
+    if [[ " ${PROMPT_COMMAND[*]} " != *' _cds_apply '* ]]; then
+        PROMPT_COMMAND=(_cds_apply "${PROMPT_COMMAND[@]}")
+    fi
+fi
+
+alias de='cd -- "$DESKTOP" && clear'
+alias cdb='cd ./bin'
 alias cdk="cd /usr/src/linux"
 alias L='with'
 
@@ -528,9 +600,6 @@ type bind &>/dev/null && {
     # this makes alt+j and alt+k move backward and forward on space-delimited words.
     bind '"\ej":shell-backward-word'
     bind '"\ek":shell-forward-word'
-
-    # this makes C-b run cowsay
-    bind -x '"\C-b":cowsay boop'
 }
 
 
@@ -653,9 +722,9 @@ alias nrcp="sudo $EDITOR /etc/nixos/python.nix"
 alias nrr="sudo nixos-rebuild repl"
 alias nfu="nix flake update && git add . && git commit"
 alias nr="nix repl --expr 'let pkgs = import <nixpkgs> {}; in pkgs'" # tab complete on nixpkgs
-alias nrc="c nix && $EDITOR -p configuration.nix"
-alias nrcf="c nix && $EDITOR -p flake.nix"
-alias cdh="c home-manager"
+alias nrc='cd nix && $EDITOR -p configuration.nix'
+alias nrcf='cd nix && $EDITOR -p flake.nix'
+alias cdh='cd -- "$HOME/.config/home-manager"'
 alias hms="ensure_in home-manager && home-manager switch"
 alias ms="ensure_in nix; make system"
 alias mh="ensure_in nix && make home"
@@ -693,8 +762,6 @@ if command -v nix > /dev/null; then
     done
 fi
 
-export LIBGL_ALWAYS_INDIRECT=1
-
 export PYTHONDONTWRITEBYTECODE=1
 
 # git tab completion for the juicy sexy plumbing commands!
@@ -724,11 +791,6 @@ fl() {
 
 flx() {
     fold -s -w 72 "$@" | xc
-}
-
-cd() {
-    builtin cd "$@" || return
-    # Put arbitrary cd hooks here
 }
 
 ###################

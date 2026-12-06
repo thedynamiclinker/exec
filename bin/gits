@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 set -o pipefail
+source "$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")/../lib/bash/project-dirs.sh" || exit
 
 usage() {
     cat <<'HELP'
@@ -17,17 +18,18 @@ Usage: gits [options] [--] <git-args...>
   -p, --pushed           Select repos with no unpushed work.
   -c, --changed          Keep repos with staged, unstaged, or untracked changes.
   -C, --directory PATH   Search under PATH (default: current directory).
-  -L, --follow           Follow directory symlinks during discovery.
-  -x, --exclude PATH     Skip PATH and its descendants. May be repeated.
+  -P, --physical         Do not follow directory symlinks. The default follows them.
+  -x, --exclude REGEX    Filter absolute directory paths as with grep -Pv. May be repeated.
+  -n, --dry-run          Print the Git commands instead of running them.
+  -v, --verbose          Report skipped stdin paths on stdout.
   -h, --help             Show this help.
   --                     Pass all remaining arguments to Git.
 
-Git runs once per selected repo with the given arguments. Use -- before Git
-options that share a name with gits options, such as -c or -C.
+Git runs once per selected repo with the given arguments. Bundle short options
+as in 'gits -lx vendor'. Use -- before Git options that share a gits option.
 Remote state uses local upstream refs. gits does not fetch.
-Relative excludes are resolved under the search directory. Piped input selects
-the repositories instead of searching. Relative input paths are resolved from
-the current directory. Git commands run with empty stdin when stdin is a list.
+Piped input selects repositories instead of searching. Relative paths are
+resolved from the current directory. Git commands get empty stdin in this mode.
 HELP
 }
 
@@ -43,10 +45,16 @@ green=false
 ahead=false
 unpushed=false
 pushed=false
-follow=-H
+follow=-L
+dry_run=false
+verbose=false
 directory=.
 excludes=()
 while (($#)); do
+    if project_short_options "$1" lPrgdcaupvnh Cx; then
+        shift
+        set -- "${short[@]}" "$@"
+    fi
     case $1 in
         -l|--list) list=true ;;
         -r|--red) list=true; red=true ;;
@@ -56,19 +64,20 @@ while (($#)); do
         -u|--unpushed) list=true; unpushed=true ;;
         -p|--pushed) list=true; pushed=true ;;
         -c|--changed) changed=true ;;
-        -L|--follow) follow=-L ;;
+        -P|--physical) follow=-P ;;
+        -n|--dry-run) dry_run=true ;;
+        -v|--verbose) verbose=true ;;
         -C|--directory|-x|--exclude)
-            (($# > 1)) && [[ -n $2 ]] || die "$1 requires a path"
+            (($# > 1)) || die "$1 requires an argument"
             case $1 in
-                -C|--directory) directory=$2 ;;
+                -C|--directory) directory=$2
+                    [[ -n $directory ]] || die "$1 requires a path" ;;
                 *) excludes+=("$2") ;;
             esac
             shift ;;
         --directory=*) directory=${1#*=}
             [[ -n $directory ]] || die '--directory requires a path' ;;
-        --exclude=*) path=${1#*=}
-            [[ -n $path ]] || die '--exclude requires a path'
-            excludes+=("$path") ;;
+        --exclude=*) excludes+=("${1#*=}") ;;
         -h|--help) usage; exit 0 ;;
         --) shift; break ;;
         *) break ;;
@@ -81,27 +90,8 @@ if (($# == 0)) && ! $list; then
     exit 2
 fi
 
-[[ -d $directory ]] || die "not a directory: $directory"
-root=$(realpath -ms -- "$directory") || exit 2
-for index in "${!excludes[@]}"; do
-    path=${excludes[index]}
-    [[ $path = /* ]] || path=$root/$path
-    excludes[index]=$(realpath -ms -- "$path") || exit 2
-done
-
 discover() {
-    local path
-    local -a prune=()
-    for path in "${excludes[@]}"; do
-        # find treats -path operands as patterns, even inside shell quotes.
-        path=${path//\\/\\\\}
-        path=${path//\*/\\*}
-        path=${path//\?/\\?}
-        path=${path//\[/\\[}
-        prune+=(-path "$path" -prune -o)
-    done
-    find "$follow" "$root" "${prune[@]}" -name .git \( -type d -o -type f \) -prune -printf '%h\0' |
-        sort -zu
+    project_find -name .git \( -type d -o -type f \) -prune -printf '%h\0' | sort -zu
 }
 
 matches_state() {
@@ -144,15 +134,12 @@ matches_state() {
 }
 
 visit() {
-    local repo=$1 excluded prefix changes
+    local repo=$1 prefix changes
     shift
-    for excluded in "${excludes[@]}"; do
-        [[ $excluded == / || $repo == "$excluded" || $repo == "$excluded/"* ]] && return 0
-    done
     if [[ ! -e $repo/.git ]] ||
         ! prefix=$(git -C "$repo" rev-parse --show-prefix 2>/dev/null) || [[ -n $prefix ]]; then
-        printf 'gits: not a repository root: %s\n' "$repo" >&2
-        return 1
+        project_invalid_path "gits: not a repository root: $repo"
+        return
     fi
     if $changed || $red || $green || $ahead || $unpushed || $pushed; then
         local -a state_options=()
@@ -168,33 +155,13 @@ visit() {
             return 1
         fi
         printf '%s\n' "$repo"
+    elif $dry_run; then
+        project_print_args git -C "$repo" "$@"
+        printf '\n'
     else
         printf '=== %s ===\n' "$repo" >&2
         git -C "$repo" "$@"
     fi
 }
 
-from_list() {
-    local repo status=0
-    while IFS= read -r repo || [[ -n $repo ]]; do
-        [[ -n $repo ]] || continue
-        repo=$(realpath -ms -- "$repo") || { status=1; continue; }
-        visit "$repo" "$@" </dev/null || status=$?
-    done
-    return "$status"
-}
-
-from_search() {
-    local repo status=0
-    while IFS= read -r -d '' repo; do
-        visit "$repo" "$@" <&3 || status=$?
-    done
-    return "$status"
-}
-
-# /dev/null is common for unattended discovery. An empty pipe selects no repos.
-if [[ ! -t 0 && ! /dev/stdin -ef /dev/null ]]; then
-    from_list "$@"
-else
-    { discover | from_search "$@"; } 3<&0
-fi
+project_scan "$@"

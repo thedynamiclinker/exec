@@ -9,7 +9,10 @@ if [ -n "$1" ]; then
     exit 0
 fi
 
-die() { echo "$(basename $0): $@" && exit 1; }
+die() {
+    printf '%s: %s\n' "${0##*/}" "$*" >&2
+    exit 1
+}
 
 case "$OSTYPE" in
 
@@ -19,28 +22,21 @@ case "$OSTYPE" in
         ;;
 
     *linux*)
-        case "$TERM" in
-            *dumb*|*xterm*)
-                # The 'dumb' value seems to be set when we run this
-                # from a script that gets called via a desktop environment
-                # defined keyboard shortcut, e.g. when we bind ctrl+shift+d
-                # to the command `date | xc` in our desktop environment's
-                # keyboard shortcuts. In that situation we're not exactly
-                # running from a terminal in the usual sense, so the $TERM
-                # variable is set to the dummy value "dumb".
-                # echo "TERM=$TERM, OSTYPE=$OSTYPE, tty=$(tty)"
-                input="$(cat <&0)" # a bit more portable than /dev/stdin
-                echo -n "$input" | xclip -selection p &&
-                echo -n "$input" | xclip -selection c
-                exit 0
-                ;;
-            linux) 
-                die 'not a supported terminal type: $(tty)="'$(tty)'"'
-                ;;
-            *)
-                die "can't determine what type of tty you're using"
-                ;;
-        esac
+        input=$(cat)
+        # Clipboard owners can outlive xc. Keep them off the caller's pipes.
+        if [[ -n ${WAYLAND_DISPLAY:-} && ${XDG_SESSION_TYPE:-} != x11 ]] &&
+            command -v wl-copy >/dev/null &&
+            printf '%s' "$input" | wl-copy --type text/plain >/dev/null 2>&1; then
+            exit 0
+        fi
+        if [[ -n ${DISPLAY:-} ]]; then
+            if ! { printf '%s' "$input" | xclip -selection p &&
+                   printf '%s' "$input" | xclip -selection c; } >/dev/null 2>&1; then
+                die 'could not write to the X11 clipboard'
+            fi
+        else
+            die 'no graphical clipboard is available'
+        fi
         ;;
     *)
         die 'unrecognized $OSTYPE: ' "$OSTYPE"
