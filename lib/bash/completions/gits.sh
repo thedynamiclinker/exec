@@ -32,7 +32,7 @@ _gits_complete() {
     local cur=${COMP_WORDS[COMP_CWORD]} prev cword=$COMP_CWORD
     local words=("${COMP_WORDS[@]}") git_args=()
     local base=. listing= pending= options=1 i word dequoted_word
-    local flags='-l --list -c --changed -C --directory -x --exclude -L --follow -h --help --'
+    local flags='-l --list -r --red -g --green -d --dirty -c --changed -C --directory -x --exclude -L --follow -h --help --'
     COMPREPLY=()
     if declare -F _get_comp_words_by_ref >/dev/null; then
         _get_comp_words_by_ref -n =: cur prev words cword
@@ -50,7 +50,7 @@ _gits_complete() {
             continue
         fi
         case $word in
-            -l|--list) listing=1 ;;
+            -l|--list|-r|--red|-g|--green|-d|--dirty) listing=1 ;;
             -c|--changed|-L|--follow|--exclude=*) ;;
             -C|--directory|-x|--exclude) pending=$word ;;
             --directory=*)

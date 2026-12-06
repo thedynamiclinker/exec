@@ -5,10 +5,13 @@ set -o pipefail
 usage() {
     cat <<'HELP'
 Usage: gits [options] <git-command> [args...]
-       gits [options] -l [path]
+       gits [options] {-l|-r|-g|-d} [path]
        gits -l [path] | gits [options] <git-command> [args...]
 
   -l, --list             Print one absolute repository path per line.
+  -r, --red              List repos with unstaged, untracked, or unmerged changes.
+  -g, --green            List repos with staged changes.
+  -d, --dirty            List repos that match either --red or --green.
   -c, --changed          Keep repos with staged, unstaged, or untracked changes.
   -C, --directory PATH   Search under PATH (default: current directory).
   -L, --follow           Follow directory symlinks during discovery.
@@ -29,12 +32,17 @@ die() {
 
 list=false
 changed=false
+red=false
+green=false
 follow=-H
 directory=.
 excludes=()
 while (($#)); do
     case $1 in
         -l|--list) list=true ;;
+        -r|--red) list=true; red=true ;;
+        -g|--green) list=true; green=true ;;
+        -d|--dirty) list=true; red=true; green=true ;;
         -c|--changed) changed=true ;;
         -L|--follow) follow=-L ;;
         -C|--directory|-x|--exclude)
@@ -58,7 +66,7 @@ while (($#)); do
 done
 
 if $list; then
-    (($# <= 1)) || die '--list takes at most one path'
+    (($# <= 1)) || die 'list mode takes at most one path'
     directory=${1-$directory}
 elif (($# == 0)); then
     usage >&2
@@ -88,6 +96,20 @@ discover() {
         sort -zu
 }
 
+matches_color() {
+    local kind xy
+    while IFS=' ' read -r kind xy _; do
+        case $kind in
+            '?'|u) $red && return 0 ;;
+            1|2)
+                # XY describes the index and worktree, in that order.
+                $red && [[ ${xy:1:1} != . ]] && return 0
+                $green && [[ ${xy:0:1} != . ]] && return 0 ;;
+        esac
+    done <<< "$1"
+    return 1
+}
+
 visit() {
     local repo=$1 excluded prefix changes
     shift
@@ -99,9 +121,12 @@ visit() {
         printf 'gits: not a repository root: %s\n' "$repo" >&2
         return 1
     fi
-    if $changed; then
-        changes=$(git --no-optional-locks -C "$repo" status --porcelain=v1 --untracked-files=normal) || return
+    if $changed || $red || $green; then
+        changes=$(git --no-optional-locks -C "$repo" status --porcelain=v2 --untracked-files=normal) || return
         [[ -n $changes ]] || return 0
+        if $red || $green; then
+            matches_color "$changes" || return 0
+        fi
     fi
     if $list; then
         if [[ $repo == *$'\n'* ]]; then
