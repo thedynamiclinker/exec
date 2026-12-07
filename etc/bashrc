@@ -86,6 +86,7 @@ paths=(
     "${EXEC}/bin"
     "${EXEC}/lib/bash"
     "$HOME/world/bin"
+    "$HOME/.global/bin"
 )
 
 man_paths=(
@@ -158,7 +159,7 @@ is_bash && {
 ########################
 
 # PATH
-for d in ${paths[@]}; do
+for d in "${paths[@]}"; do
     [[ -d "$d" ]] && add_to_path "$d"
 done
 
