@@ -6,21 +6,16 @@
 # then open a terminal in that directory. Linux needs this.
 
 
-### NEWER, *MUCH* SIMPLER VERSION: REVERT TO OLD VERSION IF IT BREAKS.
+window_cwd="$(get-active-window-cwd)" || window_cwd=
+[[ -d "$window_cwd" ]] || window_cwd="$HOME/Desktop"
+[[ -d "$window_cwd" ]] || window_cwd="$HOME"
 
-# DEPENDENCIES: Relies on a script called "terminal" existing somewhere in the path.
-# Currently, it's just a file that says "gnome-terminal --maximize"
-window_cwd="$(get-active-window-cwd)"
+if command -v ghostty >/dev/null; then
+    # A running single-instance Ghostty can reuse its original directory.
+    exec ghostty --gtk-single-instance=false --maximize=true --working-directory="$window_cwd"
+fi
 
-echo "$window_cwd"
-
-# Can't figure out the cwd? Default to Desktop
-[[ -z "${window_cwd}" ]] && window_cwd="${HOME}/Desktop"
-
-echo terminal --working-directory="${window_cwd}"
-terminal --working-directory="${window_cwd}"
-
-exit 0
+exec terminal --working-directory="$window_cwd"
 
 #==================================================
 

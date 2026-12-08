@@ -9,8 +9,11 @@ die   () { printf "${red}ERROR${whi}: ${1}${end}\n"; exit 1;  }
 log   () { printf "${blu}[${whi}*${blu}]${whi} ${1}${end}\n"; }
 
 define_variables() {
-    window_title="$(xdotool getactivewindow getwindowname)"
-    window_pid="$(xdotool getactivewindow getwindowpid)"
+    window_id="$(xdotool getactivewindow)" || return
+    window_title="$(xdotool getwindowname "$window_id")"
+    window_class="$(xdotool getwindowclassname "$window_id")"
+    [[ "$window_class" == Nemo ]] && return
+    window_pid="$(xdotool getwindowpid "$window_id")"
     #window_prog="$(cat /proc/${window_pid}/cmdline)"
     window_prog="$(tr '\0' ' ' < "/proc/$window_pid/cmdline")"
 }
@@ -32,35 +35,37 @@ else
 fi
 
 # Currently works for nemo, gedit
-if [[ "$window_prog" =~ nemo ]]; then
+if [[ "$window_class" == Nemo ]]; then
     $LOG "We've got a nemo window"
-    # This is more complicated than it needs to be. I stole it from my old focusterm script.
-    got_it=$(echo "$window_title" | grep -Pc '^(.*)( - )(.*/)\1$')
-    window_cwd="$(echo "$window_title" | grep -Po '/.*$')"
-    [[ "$window_title" = "Home" ]]    && got_it=1 && window_cwd="$HOME"
-    [[ "$window_title" = "Desktop" ]] && got_it=1 && window_cwd="$HOME/Desktop"
-    [[ "$got_it" -eq 0 ]] && xcowsay "This doesn't look like a nemo window. Whatcha doing???" && exit 1
+    case "$window_title" in
+        Home) window_cwd="$HOME" ;;
+        Desktop) window_cwd="$(xdg-user-dir DESKTOP 2>/dev/null || printf '%s\n' "$HOME/Desktop")" ;;
+        *' - /'*) window_cwd="/${window_title#* - /}" ;;
+        *) exit 0 ;;
+    esac
 
-    if [[ ! -d "$window_cwd" ]]; then
-
-        # The window title is too long and has been truncated with a ... in the middle.
-        # We used to just fail here, but fuck it, let's handle this.
-        before="$(echo "$window_cwd" | sed -r 's@(.*)[.][.][.](.*)@\1@g')"
-        after="$(echo "$window_cwd" | sed -r 's@(.*)[.][.][.](.*)@\2@g')"
-        candidates="$(find "${before}"* | grep -- "${after}" | while read f; do dirname "$f"; done | sort | uniq)"
-
-        window_cwd="$(python3 <<- EOF
-		lines = """${candidates}"""
-		longest_line = sorted((len(line), line) for line in lines.split('\n'))[-1][1]
-		print(longest_line)
-		EOF
-        )"
-
-		#echo "$window_cwd" > ~/Desktop/test-for-get-active-window-cwd
-        xcowsay -r 150 "Just guessing here" --config <(echo "min_display_time=0")
+    if [[ ! -d "$window_cwd" && "$window_cwd" == *...* ]]; then
+        # Nemo shortens long titles with an ellipsis. Only use an unambiguous match.
+        before="${window_cwd%%...*}"
+        after="${window_cwd#*...}"
+        shopt -s nullglob
+        roots=("$before"*)
+        matches=()
+        if ((${#roots[@]})); then
+            while IFS= read -r -d '' directory; do
+                [[ "$directory" == *"$after" ]] || continue
+                matches+=("$directory")
+                ((${#matches[@]} < 2)) || break
+            done < <(find "${roots[@]}" -type d -print0 2>/dev/null)
+        fi
+        ((${#matches[@]} == 1)) && window_cwd="${matches[0]}"
     fi
 
-    #[[ ! -d "$window_cwd" ]] && xcowsay "Window title isn't a directory. Fix your regex, loser." && exit 1
+    # Nemo reports literal paths, including any tilde in the directory name.
+    if [[ -d "$window_cwd" ]]; then
+        printf '%s\n' "$window_cwd"
+    fi
+    exit 0
 
 elif [[ "$window_prog" =~ texmaker ]]; then
 
