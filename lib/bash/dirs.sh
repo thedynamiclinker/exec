@@ -52,7 +52,8 @@ c() {
 }
 
 p() {
-    local key="${1:-}" suffix= path=
+    local key="${1:-}" suffix= path= fallback="${1:-}"
+    [[ $fallback == '~' || $fallback == '~/'* ]] && fallback="$HOME${fallback:1}"
     # Resolve CDPATH destinations without changing the caller's directory.
     if [[ -n ${CDPATH-} && -n $key && $key != - && ! -d $key ]] &&
         path=$(builtin cd -- "$key" >/dev/null 2>&1 && builtin pwd); then
@@ -72,13 +73,14 @@ p() {
 
     if [[ -n $path ]]; then
         [[ -n $suffix ]] && path="${path%/}$suffix"
-    elif [[ -d ${1:-} ]]; then
-        path="$1"
+    elif [[ -d $fallback ]]; then
+        path="$fallback"
     else
         echo "The key ${1:-} is not in the list of available dirs." >&2
         return 2
     fi
 
+    [[ $path == '~' || $path == '~/'* ]] && path="$HOME${path:1}"
     if [[ ! -d $path ]]; then
         echo "The path doesn't exist: $path" >&2
         return 1
@@ -129,7 +131,7 @@ pop() {
 # bash completions
 
 _bash_complete_using_dirs_array() {
-    local word="${2-${COMP_WORDS[COMP_CWORD]}}" key parent path
+    local word="${2-${COMP_WORDS[COMP_CWORD]}}" key parent path prefix leaf name i
     COMPREPLY=()
     if [[ ${1-} == c ]]; then
         local CDPATH=
@@ -141,31 +143,45 @@ _bash_complete_using_dirs_array() {
         IFS= read word <<< "$word"
     fi
 
-    for key in "${!dirs[@]}"; do
-        [[ $key == "$word"* ]] || continue
+    if [[ -n $word && $word != */ && -n ${dirs[$word]} ]]; then
+        COMPREPLY=("$word/")
+    else
+        for key in "${!dirs[@]}"; do
+            [[ $key == "$word"* ]] && COMPREPLY+=("$key")
+        done
         if [[ $word == */* ]]; then
-            COMPREPLY+=("${dirs[$key]}")
-        else
-            COMPREPLY+=("$key/")
+            prefix="${word%/*}"
+            leaf="${word##*/}"
+            if parent=$(p "$prefix" 2>/dev/null) && [[ $parent != "$prefix" || $prefix == "$HOME" || $prefix == "$HOME/"* ]]; then
+                for path in "${parent%/}/$leaf"*/; do
+                    [[ -d $path ]] || continue
+                    name="${path%/}"
+                    key="$prefix/${name##*/}"
+                    [[ -n ${dirs[$key]} ]] && continue
+                    if [[ $key == "$HOME/"* ]]; then key="~${key#"$HOME"}"; fi
+                    if [[ $key == "$word" ]]; then key+=/; fi
+                    COMPREPLY+=("$key")
+                done
+            fi
         fi
-    done
+    fi
 
-    [[ $word == */* ]] || return 0
-    parent=$(p "${word%/*}" 2>/dev/null) || return 0
-    [[ $parent != "${word%/*}" ]] || return 0
-    parent="${parent%/}"
-    # A shortcut shadows any directory with the same name in PWD.
-    compopt +o dirnames 2>/dev/null || :
-
-    # Real paths let Readline recognize directories and quote their names.
-    # Once expanded, subsequent Tabs fall through to native directory completion.
-    for path in "$parent"/"${word##*/}"*/; do
-        [[ -d $path ]] || continue
-        path="${path%/}"
-        key="${word%/*}/${path##*/}"
-        [[ -n ${dirs[$key]} ]] && continue
-        COMPREPLY+=("$path")
-    done
+    # The completer chooses when to add the slash. Readline should not infer
+    # it from a local directory with the same spelling as a shortcut.
+    if ((${#COMPREPLY[@]})); then
+        compopt +o dirnames +o filenames 2>/dev/null || :
+        if [[ ${COMP_WORDS[COMP_CWORD]} != [\'\"]* ]]; then
+            for i in "${!COMPREPLY[@]}"; do
+                name=${COMPREPLY[i]}
+                if [[ $name == '~/'* ]]; then
+                    printf -v name '%q' "${name:2}"
+                    COMPREPLY[i]="~/$name"
+                else
+                    printf -v 'COMPREPLY[i]' '%q' "$name"
+                fi
+            done
+        fi
+    fi
 }
 
 if [[ -n ${BASH_VERSION:-} ]]; then
