@@ -156,10 +156,12 @@ python_venv_prompt_on() {
     export VIRTUAL_ENV_DISABLE_PROMPT=
 }
 
-import() {
-    # save yourself from pasting python code into the shell lol
-    die "This is the shell."
-}
+if ! declare -F import >/dev/null; then
+    import() {
+        # save yourself from pasting python code into the shell lol
+        die "This is the shell."
+    }
+fi
 
 # python locations
 cdusp() {
