@@ -793,21 +793,3 @@ fl() {
 flx() {
     fold -s -w 72 "$@" | xc
 }
-
-###################
-### Sui Generis ###
-###################
-
-add_to_path "$HOME/src/lord/bin"
-
-cdd() {
-    pushd "$(readlink -f ${1:-.})" >/dev/null
-}
-
-if [[ -e ~/.bshrc ]]
-then
-    source ~/.bshrc
-    alias bshrc="$EDITOR $HOME/.bshrc && source ${HOME}/.bshrc"
-    alias rc="$EDITOR $HOME/.bshrc && source ${HOME}/.bshrc"
-
-fi
