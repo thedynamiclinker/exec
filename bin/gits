@@ -18,6 +18,7 @@ Usage: gits [options] [--] <git-args...>
   -p, --pushed           Select repos with no unpushed work.
   -c, --changed          Keep repos with staged, unstaged, or untracked changes.
   -C, --directory PATH   Search under PATH (default: current directory).
+  -w, --worktrees        Include linked worktrees.
   -P, --physical         Do not follow directory symlinks. The default follows them.
   -x, --exclude REGEX    Filter absolute directory paths as with grep -Pv. May be repeated.
   -n, --dry-run          Print the Git commands instead of running them.
@@ -45,13 +46,14 @@ green=false
 ahead=false
 unpushed=false
 pushed=false
+worktrees=false
 follow=-L
 dry_run=false
 verbose=false
 directory=.
 excludes=()
 while (($#)); do
-    if project_short_options "$1" lPrgdcaupvnh Cx; then
+    if project_short_options "$1" lPrgdcaupwvnh Cx; then
         shift
         set -- "${short[@]}" "$@"
     fi
@@ -64,6 +66,7 @@ while (($#)); do
         -u|--unpushed) list=true; unpushed=true ;;
         -p|--pushed) list=true; pushed=true ;;
         -c|--changed) changed=true ;;
+        -w|--worktrees) worktrees=true ;;
         -P|--physical) follow=-P ;;
         -n|--dry-run) dry_run=true ;;
         -v|--verbose) verbose=true ;;
@@ -134,12 +137,18 @@ matches_state() {
 }
 
 visit() {
-    local repo=$1 prefix changes
+    local repo=$1 prefix changes commondir
     shift
     if [[ ! -e $repo/.git ]] ||
         ! prefix=$(git -C "$repo" rev-parse --show-prefix 2>/dev/null) || [[ -n $prefix ]]; then
         project_invalid_path "gits: not a repository root: $repo"
         return
+    fi
+    if ! $worktrees && [[ -f $repo/.git ]]; then
+        # Submodules and repos with separate Git directories also use .git files.
+        commondir=$(git -C "$repo" rev-parse --git-path commondir) || return
+        [[ $commondir == /* ]] || commondir=$repo/$commondir
+        [[ ! -f $commondir ]] || return 0
     fi
     if $changed || $red || $green || $ahead || $unpushed || $pushed; then
         local -a state_options=()

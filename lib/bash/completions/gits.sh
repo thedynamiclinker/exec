@@ -17,8 +17,8 @@ _gits_complete_args() {
 }
 
 _gits_complete() {
-    _project_complete _gits_complete_args "" lPrgdcaupvnh Cx \
-        '--red --green --dirty --changed --ahead --unpushed --pushed'
+    _project_complete _gits_complete_args "" lPrgdcaupwvnh Cx \
+        '--red --green --dirty --changed --ahead --unpushed --pushed --worktrees'
 }
 
 complete -o bashdefault -o default -F _gits_complete gits
