@@ -11,31 +11,6 @@ USERprompt() {
     export PS1="$(echo "$PS1" | sed 's@user@\\u@')";
 }
 
-dir_in_dirs() {
-    local key="$1"
-    local val="${dirs[$key]}"
-    [[ -n "$val" ]]
-}
-
-dir_exists() {
-    # returns true if dirs[$1] exists in the filesystem
-    local key="$1"
-    local val="${dirs[$key]}"
-    [[ -d "$val" ]]
-}
-
-dir_exists_raw() {
-    local key="$1"
-    [[ -d "$key" ]]
-}
-
-dir_is_available() {
-    local key="$1"
-    local val="${dirs[$key]}"
-    # need double bracket [[ ]] for the first one.
-    [[ -n "$val" ]] && [[ -d "$val" ]]
-}
-
 builtin unalias c 2>/dev/null || :
 c() {
     case ${1-} in
@@ -44,48 +19,55 @@ c() {
     esac
 
     local path
-    # Resolve the shortcut through the dirs array.
-    path=$(CDPATH= p "$1") || return
+    path=$(p "$1") || return
     path=$(realpath -- "$path") || return
     pushd -- "$path" >/dev/null || return
     clip_prompt_if_its_super_long
 }
 
 p() {
-    local key="${1:-}" suffix= path= fallback="${1:-}"
-    [[ $fallback == '~' || $fallback == '~/'* ]] && fallback="$HOME${fallback:1}"
-    # Resolve CDPATH destinations without changing the caller's directory.
-    if [[ -n ${CDPATH-} && -n $key && $key != - && ! -d $key ]] &&
-        path=$(builtin cd -- "$key" >/dev/null 2>&1 && builtin pwd); then
-        printf '%s\n' "$path"
+    local name=${1-} key suffix= path
+    [[ $name == '~' || $name == '~/'* ]] && name="$HOME${name:1}"
+
+    case $name in
+        ''|-|/*|.|..|./*|../*) ;;
+        *)
+            # Try the longest shortcut, then each parent of it.
+            key=${name%/}
+            while [[ -n $key ]]; do
+                path=${dirs[$key]-}
+                if [[ -n $path ]]; then
+                    [[ $path == '~' || $path == '~/'* ]] && path="$HOME${path:1}"
+                    [[ -z $suffix ]] || path="${path%/}$suffix"
+                    if [[ -d $path ]]; then
+                        printf '%s\n' "$path"
+                        return
+                    fi
+                    printf "The path doesn't exist: %s\n" "$path" >&2
+                    return 1
+                fi
+                [[ $key == */* ]] || break
+                suffix="/${key##*/}$suffix"
+                key=${key%/*}
+            done
+
+            # Bash searches the parents in a subshell, then tries the local path.
+            local IFS=:
+            local CDPATH="${cdpath[*]}"
+            if path=$(builtin cd -P -- "$name" >/dev/null 2>&1 && builtin pwd -P); then
+                printf '%s\n' "$path"
+                return
+            fi
+            ;;
+    esac
+
+    if [[ -d $name ]]; then
+        printf '%s\n' "$name"
         return
     fi
 
-    # The longest matching key wins: an explicit exec/etc key can point
-    # somewhere other than the etc directory beneath exec.
-    while [[ -n $key ]]; do
-        path="${dirs[$key]}"
-        [[ -n $path ]] && break
-        [[ $key == */* ]] || break
-        suffix="/${key##*/}$suffix"
-        key="${key%/*}"
-    done
-
-    if [[ -n $path ]]; then
-        [[ -n $suffix ]] && path="${path%/}$suffix"
-    elif [[ -d $fallback ]]; then
-        path="$fallback"
-    else
-        echo "The key ${1:-} is not in the list of available dirs." >&2
-        return 2
-    fi
-
-    [[ $path == '~' || $path == '~/'* ]] && path="$HOME${path:1}"
-    if [[ ! -d $path ]]; then
-        echo "The path doesn't exist: $path" >&2
-        return 1
-    fi
-    printf '%s\n' "$path"
+    printf 'p: %s: no such directory\n' "${1-}" >&2
+    return 2
 }
 
 o() {
@@ -99,7 +81,7 @@ o() {
 }
 
 with() {
-    # creates a symlink in the current directory to a directory in dirs
+    # Create a symlink in the current directory to a resolved destination.
     local path
     path=$(p "${1:-}") || return
     ln -s -- "$path" .
@@ -130,61 +112,78 @@ pop() {
 
 # bash completions
 
-_bash_complete_using_dirs_array() {
-    local word="${2-${COMP_WORDS[COMP_CWORD]}}" key parent path prefix leaf name i
+_dir_completion_word() {
+    # Decode a partially quoted word without evaluating shell expansions.
+    local raw=$1 quote= char next i
+    REPLY=
+    for ((i = 0; i < ${#raw}; i++)); do
+        char=${raw:i:1}
+        next=${raw:i+1:1}
+        if [[ $char == "$quote" ]]; then
+            quote=
+        elif [[ ! $quote && $char == [\'\"] ]]; then
+            quote=$char
+        elif [[ $char == '\' && -n $next && $quote != "'" &&
+                ( ! $quote || $next == ['\"$'] || $next == $'\x60' ) ]]; then
+            REPLY+=$next
+            ((i += 1))
+        else
+            REPLY+=$char
+        fi
+    done
+}
+
+_complete_dirs() {
+    local REPLY word prefix= leaf key parent path
+    local -a parents=(.)
+    local -A seen=()
     COMPREPLY=()
-    if [[ ${1-} == c ]]; then
-        local CDPATH=
-    fi
+    (( COMP_CWORD == 1 )) || return 0
 
-    # $2 has its opening quote removed. Decode unquoted backslash escapes
-    # without eval; ordinary filesystem paths use Bash's native completion.
-    if [[ ${COMP_WORDS[COMP_CWORD]} != [\'\"]* ]]; then
-        IFS= read word <<< "$word"
-    fi
-
-    if [[ -n $word && $word != */ && -n ${dirs[$word]} ]]; then
+    _dir_completion_word "${COMP_WORDS[COMP_CWORD]-}"
+    word=$REPLY
+    if [[ -n $word && $word != */ && ( $1 != o || ! -f $word ) ]] &&
+        p "$word" >/dev/null 2>&1; then
         COMPREPLY=("$word/")
-    else
-        for key in "${!dirs[@]}"; do
-            [[ $key == "$word"* ]] && COMPREPLY+=("$key")
-        done
-        if [[ $word == */* ]]; then
-            prefix="${word%/*}"
-            leaf="${word##*/}"
-            if parent=$(p "$prefix" 2>/dev/null) && [[ $parent != "$prefix" || $prefix == "$HOME" || $prefix == "$HOME/"* ]]; then
-                for path in "${parent%/}/$leaf"*/; do
-                    [[ -d $path ]] || continue
-                    name="${path%/}"
-                    key="$prefix/${name##*/}"
-                    [[ -n ${dirs[$key]} ]] && continue
-                    if [[ $key == "$HOME/"* ]]; then key="~${key#"$HOME"}"; fi
-                    if [[ $key == "$word" ]]; then key+=/; fi
-                    COMPREPLY+=("$key")
-                done
-            fi
-        fi
+        return 0
     fi
 
-    # The completer chooses when to add the slash. Readline should not infer
-    # it from a local directory with the same spelling as a shortcut.
-    if ((${#COMPREPLY[@]})); then
-        compopt +o dirnames +o filenames 2>/dev/null || :
-        if [[ ${COMP_WORDS[COMP_CWORD]} != [\'\"]* ]]; then
-            for i in "${!COMPREPLY[@]}"; do
-                name=${COMPREPLY[i]}
-                if [[ $name == '~/'* ]]; then
-                    printf -v name '%q' "${name:2}"
-                    COMPREPLY[i]="~/$name"
-                else
-                    printf -v 'COMPREPLY[i]' '%q' "$name"
-                fi
-            done
+    leaf=${word##*/}
+    if [[ $word == */* ]]; then
+        prefix=${word%/*}/
+        parents=()
+        if parent=$(p "$prefix" 2>/dev/null); then
+            parents=("$parent")
         fi
+    elif [[ -n $word ]]; then
+        parents+=("${cdpath[@]}")
+    fi
+
+    for key in "${!dirs[@]}"; do
+        [[ $key == "$word"* ]] || continue
+        seen[$key]=1
+        path=${dirs[$key]}
+        [[ $path == '~' || $path == '~/'* ]] && path="$HOME${path:1}"
+        [[ ! -d $path ]] || COMPREPLY+=("$key/")
+    done
+
+    while IFS= read -r path; do
+        key=$prefix${path##*/}
+        [[ ${seen[$key]+x} ]] && continue
+        seen[$key]=1
+        COMPREPLY+=("$key/")
+    done < <(
+        for parent in "${parents[@]}"; do
+            compgen -d -- "${parent%/}/$leaf"
+        done
+    )
+
+    if [[ $1 == o ]]; then
+        while IFS= read -r path; do
+            [[ ! -f $path ]] || COMPREPLY+=("$path")
+        done < <(compgen -f -- "$word")
     fi
 }
 
-if [[ -n ${BASH_VERSION:-} ]]; then
-    complete -o dirnames -o filenames -o nospace -F _bash_complete_using_dirs_array \
-        c o p with push ensure_in
-fi
+complete -o dirnames -o filenames -o nospace -F _complete_dirs c p with push ensure_in
+complete -o default -o filenames -o nospace -F _complete_dirs o

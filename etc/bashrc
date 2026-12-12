@@ -1,6 +1,8 @@
 # exec/etc/bashrc
 # LD's custom ~/.bashrc. Woot!
 
+unset CDPATH
+
 export EXEC="$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")"
 export PATH="${EXEC}/bin:${EXEC}/lib/bash:${PATH}"
 
@@ -29,39 +31,22 @@ fi
 export DESKTOP="$HOME/Desktop"
 
 # programs
-export VISUAL='vim'
-export EDITOR='vim'
-export GEDITOR='gedit'
-if command -v ghostty > /dev/null; then
-    export TERMINAL='ghostty'
-else
-    export TERMINAL='gnome-terminal'
+export EDITOR="${EDITOR:-vim}"
+export VISUAL="${VISUAL:-$EDITOR}"
+export GEDITOR="${GEDITOR:-gedit}"
+export BROWSER="${BROWSER:-google-chrome-stable}"
+export TERMINAL="${TERMINAL:-ghostty}"
+if ! command -v "$TERMINAL" >/dev/null 2>&1; then
+    TERMINAL=${TERMINAL_FALLBACK:-gnome-terminal}
 fi
-#export TERMINAL='gnome-terminal'
 
-######################
-### the dirs array ###
-### ============== ###
-### named places   ###
-######################
+# c changes directory, p prints the path, and o opens it.
+# cdpath lists parents to search. Use dirs for names that differ from the path.
+declare -ga cdpath=("$EXEC/etc" "$HOME/src" "$HOME")
+declare -gA dirs=()
+[[ $HOME/src/exec -ef $EXEC ]] || dirs[exec]=$EXEC
 
-# used by:
-# p: prints directories
-# o: opens directories
-# c: cd into directories
-
-source dirs.sh
-
-#unset dirs
-declare -A dirs
-dirs+=(
-    [a]="~/src/a"
-    [exec]="${EXEC}"
-    [exec/bin]="${EXEC}/bin"
-    [exec/lib]="${EXEC}/lib"
-    [exec/etc]="${EXEC}/etc"
-    [lord]="${EXEC}/etc/lord"
-)
+source "$EXEC/lib/bash/dirs.sh"
 
 # EXPERIMENTAL: Can we define slashed tab-completable array keys
 # with c, o, and p, in which the slashes don't correspond to specific file paths?
@@ -181,9 +166,25 @@ done
 unset d
 
 if [[ -n ${BASH_VERSION:-} && $- == *i* ]]; then
+    HISTFILESIZE=100000
+    HISTSIZE=10000
+    shopt -s histappend extglob globstar checkjobs
+
+    if [[ ! -v BASH_COMPLETION_VERSINFO ]] && shopt -q progcomp; then
+        for completion in \
+            "$HOME/.nix-profile/etc/profile.d/bash_completion.sh" \
+            /etc/profile.d/bash_completion.sh \
+            /etc/bash_completion \
+            /usr/share/bash-completion/bash_completion; do
+            [[ -r $completion ]] || continue
+            source "$completion"
+            break
+        done
+    fi
+
     IFS=: read -r -a completion_paths <<< "$PATH"
     declare -A completion_dirs_seen=()
-    for completion_dir in "${completion_paths[@]}"; do
+    for completion_dir in "${completion_paths[@]}" "$HOME/src/legacy/lib/bash"; do
         [[ -n $completion_dir && -d $completion_dir/completions ]] || continue
         [[ ${completion_dirs_seen["$completion_dir"]:-} ]] && continue
         completion_dirs_seen["$completion_dir"]=1
@@ -412,7 +413,7 @@ alias vsrcrc="$EDITOR ~/.config/Code/User/keybindings.json"
 alias vrc="$EDITOR ~/.vimrc"
 alias grc="$EDITOR ~/.config/ghostty/config"
 alias cgrc="cat ~/.config/ghostty/config"
-alias lrc='cd exec && $EDITOR etc/lord/AGENTS.md'
+alias lrc='c exec && $EDITOR etc/lord/AGENTS.md'
 
 # general
 alias xa='xargs'
@@ -723,8 +724,8 @@ alias nrcp="sudo $EDITOR /etc/nixos/python.nix"
 alias nrr="sudo nixos-rebuild repl"
 alias nfu="nix flake update && git add . && git commit"
 alias nr="nix repl --expr 'let pkgs = import <nixpkgs> {}; in pkgs'" # tab complete on nixpkgs
-alias nrc='cd nix && $EDITOR -p configuration.nix'
-alias nrcf='cd nix && $EDITOR -p flake.nix'
+alias nrc='c nix && $EDITOR -p configuration.nix'
+alias nrcf='c nix && $EDITOR -p flake.nix'
 alias cdh='cd -- "$HOME/.config/home-manager"'
 alias hms="ensure_in home-manager && home-manager switch"
 alias ms="ensure_in nix; make system"
