@@ -19,9 +19,30 @@ project_short_options() {
 project_find() (
     local messages status=0
     local cycle='^find: (File system loop detected;|.*: Too many levels of symbolic links$)'
+    local parent=$root source alias_path
+    local -a aliases=()
+
+    # Explicit scans and stdin may still use an old checkout path. During
+    # discovery, visit the physical checkout once through its current path.
+    while [[ $parent != / ]]; do
+        source=$parent/src
+        if [[ -f $source/.root-checkout-aliases ]]; then
+            while IFS= read -r alias_path; do
+                [[ $alias_path =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || continue
+                alias_path=$source/$alias_path
+                if [[ $alias_path != "$root" && -L $alias_path ]]; then
+                    aliases+=(-path "$alias_path" -prune -o)
+                fi
+            done < "$source/.root-checkout-aliases"
+            break
+        fi
+        parent=${parent%/*}
+        parent=${parent:-/}
+    done
+
     messages=$(mktemp) || exit
     trap 'unlink -- "$messages"' EXIT
-    LC_ALL=C find "$follow" "$root" "$@" 2>"$messages" || status=$?
+    LC_ALL=C find "$follow" "$root" "${aliases[@]}" "$@" 2>"$messages" || status=$?
 
     # find already cuts off symlink cycles. Keep other traversal errors visible.
     if ((status == 1)) && [[ -s $messages ]] &&
