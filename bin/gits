@@ -14,7 +14,8 @@ Usage: gits [options] [--] <git-args...>
   -g, --green            Select repos with staged changes.
   -d, --dirty            Select repos that match either --red or --green.
   -a, --ahead            Select clean repos ahead of their tracked upstream.
-  -u, --unpushed         Select dirty repos, repos ahead, or local history without an upstream.
+  -u, --unpushed         Select repos on a branch with changes, commits ahead, or local
+                         history without an upstream.
   -p, --pushed           Select repos with no unpushed work.
   -c, --changed          Keep repos with staged, unstaged, or untracked changes.
   -C, --directory PATH   Search under PATH (default: current directory).
@@ -98,7 +99,7 @@ discover() {
 }
 
 matches_state() {
-    local kind xy value rest
+    local repo=$1 kind xy value rest
     local worktree=false index=false initial=false compared=false commits_ahead=false
     while IFS=' ' read -r kind xy value rest; do
         case $kind in
@@ -115,7 +116,7 @@ matches_state() {
                         [[ $value == +0 ]] || commits_ahead=true ;;
                 esac ;;
         esac
-    done <<< "$1"
+    done <<< "$2"
 
     if $changed && ! $worktree && ! $index; then
         return 1
@@ -132,7 +133,8 @@ matches_state() {
     if $worktree || $index || $commits_ahead || { ! $compared && ! $initial; }; then
         local_work=true
     fi
-    { $unpushed && $local_work; } || { $pushed && ! $local_work; } ||
+    { $unpushed && $local_work && git -C "$repo" symbolic-ref --quiet HEAD >/dev/null; } ||
+        { $pushed && ! $local_work; } ||
         { $changed && ! $red && ! $green && ! $ahead && ! $unpushed && ! $pushed; }
 }
 
@@ -156,7 +158,7 @@ visit() {
             state_options=(--branch --ahead-behind)
         fi
         changes=$(git --no-optional-locks -C "$repo" status --porcelain=v2 --untracked-files=normal "${state_options[@]}") || return
-        matches_state "$changes" || return 0
+        matches_state "$repo" "$changes" || return 0
     fi
     if (($# == 0)); then
         if [[ $repo == *$'\n'* ]]; then
