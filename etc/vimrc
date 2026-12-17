@@ -127,6 +127,11 @@ highlight NonText ctermbg=none
 " don't auto-continue comments
 autocmd FileType * setlocal formatoptions-=cro
 
+augroup c_indent
+  autocmd!
+  autocmd BufRead,BufNewFile *.c,*.h setlocal tabstop=8 softtabstop=0 shiftwidth=8 noexpandtab
+augroup END
+
 " Nix! <3
 augroup nix_indent
   autocmd!
